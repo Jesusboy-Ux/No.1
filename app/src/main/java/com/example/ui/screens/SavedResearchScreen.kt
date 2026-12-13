@@ -44,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -73,6 +74,7 @@ fun SavedResearchScreen(
     val filteredBookmarks = remember(bookmarks, selectedFilter) {
         when (selectedFilter) {
             "PLANTS" -> bookmarks.filter { it.itemType == "PLANT" }
+            "SCANS" -> bookmarks.filter { it.itemType == "PLANT_SCAN" }
             "RESEARCH" -> bookmarks.filter { it.itemType == "RESEARCH_ANSWER" }
             else -> bookmarks
         }
@@ -118,7 +120,7 @@ fun SavedResearchScreen(
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Locally persisted plant monographs and AI research findings for offline access and thesis documentation.",
+                    text = "Locally persisted plant monographs, botanical scan records, and AI research findings for offline access.",
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                     color = PureWhite.copy(alpha = 0.85f)
@@ -133,6 +135,7 @@ fun SavedResearchScreen(
             val filterOptions = listOf(
                 Pair("ALL", "All Saved (${bookmarks.size})"),
                 Pair("PLANTS", "Plant Monographs"),
+                Pair("SCANS", "Plant Scans"),
                 Pair("RESEARCH", "AI Research Syntheses")
             )
 
@@ -185,7 +188,7 @@ fun SavedResearchScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Bookmark research findings or plant profiles to review them here anytime.",
+                        text = "Bookmark plant profiles, scan records, or research findings to review them here anytime.",
                         fontSize = 12.sp,
                         color = colors.textSecondary
                     )
@@ -197,6 +200,17 @@ fun SavedResearchScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(filteredBookmarks, key = { it.id }) { bm ->
+                    val scanBitmap = remember(bm.targetId, bm.itemType) {
+                        if (bm.itemType == "PLANT_SCAN" && bm.targetId.isNotBlank()) {
+                            try {
+                                val file = java.io.File(bm.targetId)
+                                if (file.exists()) android.graphics.BitmapFactory.decodeFile(file.absolutePath) else null
+                            } catch (_: Exception) {
+                                null
+                            }
+                        } else null
+                    }
+
                     Card(
                         colors = CardDefaults.cardColors(containerColor = colors.surfaceCard),
                         shape = RoundedCornerShape(10.dp),
@@ -221,18 +235,30 @@ fun SavedResearchScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Icon(
-                                        imageVector = if (bm.itemType == "PLANT") Icons.Default.LocalFlorist else Icons.Default.Psychology,
-                                        contentDescription = null,
-                                        tint = if (colors.isDark) colors.brandAccent else colors.brandPrimary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                    if (scanBitmap != null) {
+                                        androidx.compose.foundation.Image(
+                                            bitmap = scanBitmap.asImageBitmap(),
+                                            contentDescription = "Saved specimen photograph",
+                                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                    } else {
+                                        Icon(
+                                            imageVector = if (bm.itemType == "PLANT" || bm.itemType == "PLANT_SCAN") Icons.Default.LocalFlorist else Icons.Default.Psychology,
+                                            contentDescription = null,
+                                            tint = if (colors.isDark) colors.brandAccent else colors.brandPrimary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                    }
                                     Text(
                                         text = bm.title,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 14.sp,
-                                        fontStyle = if (bm.itemType == "PLANT") FontStyle.Italic else FontStyle.Normal,
+                                        fontStyle = if (bm.itemType == "PLANT" || bm.itemType == "PLANT_SCAN") FontStyle.Italic else FontStyle.Normal,
                                         color = colors.textPrimary
                                     )
                                 }
@@ -264,18 +290,23 @@ fun SavedResearchScreen(
                             }
 
                             if (bm.subtitle.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(4.dp))
                                 Text(
                                     text = bm.subtitle,
                                     fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = colors.textPrimary
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (bm.itemType == "PLANT_SCAN") {
+                                        if (colors.isDark) colors.brandAccent else colors.brandPrimary
+                                    } else {
+                                        colors.textPrimary
+                                    }
                                 )
                             }
 
                             Spacer(modifier = Modifier.height(4.dp))
 
                             Text(
-                                text = bm.snippet.take(240) + if (bm.snippet.length > 240) "..." else "",
+                                text = bm.snippet.take(260) + if (bm.snippet.length > 260) "..." else "",
                                 fontSize = 12.sp,
                                 lineHeight = 17.sp,
                                 color = colors.textSecondary

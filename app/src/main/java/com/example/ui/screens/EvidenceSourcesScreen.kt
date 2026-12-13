@@ -49,6 +49,9 @@ import com.example.ui.theme.PureWhite
 @Composable
 fun EvidenceSourcesScreen(
     sources: List<SourceReference>,
+    personalCuratedSources: List<com.example.data.model.NotebookSource> = emptyList(),
+    onRemoveFromPersonalCurated: (String) -> Unit = {},
+    onViewDetails: (com.example.data.model.NotebookSource) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = GreenAiTheme.colors
@@ -62,7 +65,6 @@ fun EvidenceSourcesScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
-            // Header Card
             Card(
                 colors = CardDefaults.cardColors(containerColor = if (colors.isDark) colors.surfaceElevated else colors.brandPrimary),
                 shape = RoundedCornerShape(12.dp),
@@ -88,7 +90,7 @@ fun EvidenceSourcesScreen(
                         }
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = "Research Literature & Evidence Corpus",
+                            text = "Curated Sources & Personal Library",
                             fontWeight = FontWeight.Bold,
                             fontSize = 16.sp,
                             color = PureWhite
@@ -96,11 +98,54 @@ fun EvidenceSourcesScreen(
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "Verifiable published pharmacognosy literature, ethnobotanical surveys, and Cochrane systematic reviews indexed in Green AI. Every citation corresponds to real peer-reviewed scholarship.",
+                        text = "Green AI Core Sources are application-managed peer-reviewed monographs (read-only). Personal Curated Sources are private documents you chose to keep on this device.",
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
                         color = PureWhite.copy(alpha = 0.85f)
                     )
+                }
+            }
+        }
+
+        if (personalCuratedSources.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Personal Curated Sources (${personalCuratedSources.size})",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    color = colors.textPrimary
+                )
+            }
+            items(personalCuratedSources, key = { "personal_${it.id}" }) { doc ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = colors.surfaceCard),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.7.dp, colors.borderSubtle, RoundedCornerShape(10.dp))
+                        .clickable { onViewDetails(doc) }
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = doc.title,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "${doc.authorOrOrigin}${doc.publicationYear?.let { " ($it)" } ?: ""} • ${doc.formatLabel}",
+                            fontSize = 12.sp,
+                            color = colors.textSecondary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            androidx.compose.material3.OutlinedButton(onClick = { onViewDetails(doc) }) {
+                                Text("Details", fontSize = 12.sp)
+                            }
+                            androidx.compose.material3.OutlinedButton(onClick = { onRemoveFromPersonalCurated(doc.id) }) {
+                                Text("Remove from Personal Curated", fontSize = 12.sp)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -111,7 +156,7 @@ fun EvidenceSourcesScreen(
 
         item {
             Text(
-                text = "Indexed Scientific Publications (${sources.size})",
+                text = "Green AI Core Sources — Protected (${sources.size})",
                 fontWeight = FontWeight.Bold,
                 fontSize = 15.sp,
                 color = colors.textPrimary

@@ -147,13 +147,27 @@ fun GreenAiApp(viewModel: GreenAiViewModel) {
     val scannerStatus by viewModel.scannerStatus.collectAsStateWithLifecycle()
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val researchMode by viewModel.researchMode.collectAsStateWithLifecycle()
-    val notebookSources by viewModel.notebookSources.collectAsStateWithLifecycle()
+    val queryCorpusScope by viewModel.queryCorpusScope.collectAsStateWithLifecycle()
+    val notebookDocuments by viewModel.notebookDocuments.collectAsStateWithLifecycle()
+    val personalCuratedSources by viewModel.personalCuratedSources.collectAsStateWithLifecycle()
     val activeSourceIds by viewModel.activeSourceIds.collectAsStateWithLifecycle()
+    val inFlightIngestionId by viewModel.inFlightIngestionSourceId.collectAsStateWithLifecycle()
+    val activeQueryIds by viewModel.activeQuerySourceIds.collectAsStateWithLifecycle()
     val documentIngestionState by viewModel.documentIngestionState.collectAsStateWithLifecycle()
+    val libraryActionMessage by viewModel.libraryActionMessage.collectAsStateWithLifecycle()
+    val inspectedSourceDetails by viewModel.inspectedSourceDetails.collectAsStateWithLifecycle()
+    val promotionCandidateSource by viewModel.promotionCandidateSource.collectAsStateWithLifecycle()
+    val permanentDeleteCandidateSource by viewModel.permanentDeleteCandidateSource.collectAsStateWithLifecycle()
     val evidenceGraphData by viewModel.evidenceGraphData.collectAsStateWithLifecycle()
     val selectedGraphNode by viewModel.selectedGraphNode.collectAsStateWithLifecycle()
     val graphFilterType by viewModel.graphFilterType.collectAsStateWithLifecycle()
     val graphFilterEvidence by viewModel.graphFilterEvidence.collectAsStateWithLifecycle()
+    val proxyBaseUrl by viewModel.proxyBaseUrl.collectAsStateWithLifecycle()
+    val hasCustomProxyUrl by viewModel.hasCustomProxyUrl.collectAsStateWithLifecycle()
+    val proxyUrlError by viewModel.proxyUrlError.collectAsStateWithLifecycle()
+    val fallbackMode by viewModel.fallbackMode.collectAsStateWithLifecycle()
+    val backendHealth by viewModel.backendHealth.collectAsStateWithLifecycle()
+    val bookmarkedScanIds by viewModel.bookmarkedScanIds.collectAsStateWithLifecycle()
 
     val colors = GreenAiTheme.colors
     val context = LocalContext.current
@@ -601,21 +615,43 @@ fun GreenAiApp(viewModel: GreenAiViewModel) {
                             )
                         }
                         AppNavTab.RESEARCH -> {
+                            val combinedInFlightIds = if (inFlightIngestionId != null) {
+                                activeQueryIds + inFlightIngestionId!!
+                            } else {
+                                activeQueryIds
+                            }
                             ResearchScreen(
                                 messages = chatMessages,
                                 isThinking = isAiThinking,
                                 researchMode = researchMode,
-                                notebookSources = notebookSources,
+                                queryCorpusScope = queryCorpusScope,
+                                notebookDocuments = notebookDocuments,
+                                personalCuratedSources = personalCuratedSources,
                                 activeSourceIds = activeSourceIds,
+                                inFlightIds = combinedInFlightIds,
                                 documentIngestionState = documentIngestionState,
+                                libraryActionMessage = libraryActionMessage,
+                                inspectedSourceDetails = inspectedSourceDetails,
+                                promotionCandidateSource = promotionCandidateSource,
+                                permanentDeleteCandidateSource = permanentDeleteCandidateSource,
                                 onSelectResearchMode = { mode -> viewModel.setResearchMode(mode) },
+                                onSelectQueryScope = { scope -> viewModel.setQueryCorpusScope(scope) },
                                 onToggleSourceActive = { sourceId -> viewModel.toggleSourceActive(sourceId) },
+                                onTogglePersonalCuratedActive = { sourceId, active -> viewModel.togglePersonalCuratedActive(sourceId, active) },
                                 onSetAllSourcesActive = { active -> viewModel.setAllSourcesActive(active) },
                                 onImportPastedNote = { title, content, author -> viewModel.importPastedNote(title, content, author) },
                                 onImportDocumentFile = { uri -> viewModel.importDocumentFile(uri, context) },
                                 onCancelDocumentIngestion = { viewModel.cancelDocumentIngestion() },
                                 onDismissIngestionState = { viewModel.clearDocumentIngestionState() },
-                                onDeleteNotebookSource = { sourceId -> viewModel.deleteNotebookSource(sourceId) },
+                                onDismissActionMessage = { viewModel.clearLibraryActionMessage() },
+                                onViewDocumentDetails = { src -> viewModel.openDocumentDetails(src) },
+                                onRequestPromoteToPersonalCurated = { src -> viewModel.requestPromoteToPersonalCurated(src) },
+                                onConfirmPromoteToPersonalCurated = { sourceId -> viewModel.confirmPromoteToPersonalCurated(sourceId, context) },
+                                onRemoveFromNotebook = { sourceId -> viewModel.removeFromNotebook(sourceId, context) },
+                                onRemoveFromPersonalCurated = { sourceId -> viewModel.removeFromPersonalCurated(sourceId, context) },
+                                onRequestPermanentDelete = { src -> viewModel.requestPermanentDelete(src) },
+                                onConfirmPermanentDelete = { sourceId -> viewModel.confirmPermanentDelete(sourceId, context) },
+                                onRetryIndexing = { src -> viewModel.retryDocumentIndexing(src, context) },
                                 onSendMessage = { query -> viewModel.askQuestion(query) },
                                 onSelectCitation = { chunk -> viewModel.selectCitationChunk(chunk) },
                                 onBookmarkMessage = { msg ->
@@ -639,12 +675,27 @@ fun GreenAiApp(viewModel: GreenAiViewModel) {
                                 selectedOrgan = selectedOrgan,
                                 scannerStatus = scannerStatus,
                                 externalPortals = viewModel.externalBotanicalPortals,
+                                proxyBaseUrl = proxyBaseUrl,
+                                hasCustomProxyUrl = hasCustomProxyUrl,
+                                proxyUrlError = proxyUrlError,
+                                fallbackMode = fallbackMode,
+                                backendHealth = backendHealth,
+                                bookmarkedScanIds = bookmarkedScanIds,
                                 onSelectOrgan = { organ -> viewModel.setScannerOrgan(organ) },
                                 onAddPhoto = { bitmap, organ -> viewModel.addScannedPhoto(bitmap, organ) },
                                 onRemovePhoto = { idx -> viewModel.removeScannedPhoto(idx) },
                                 onUpdatePhotoOrgan = { idx, organ -> viewModel.updatePhotoOrgan(idx, organ) },
                                 onClearScanner = { viewModel.clearScanner() },
                                 onSubmitIdentification = { viewModel.submitPlantForIdentification() },
+                                onTryGeminiFallback = { viewModel.tryGeminiVisionFallback() },
+                                onContinueWithoutFurtherId = { viewModel.continueWithoutFurtherIdentification() },
+                                onInspectPartialPlantNet = { partial -> viewModel.inspectPartialPlantNetResult(partial) },
+                                onSetFallbackMode = { mode -> viewModel.setScannerFallbackMode(mode) },
+                                onUpdateProxyUrl = { raw -> viewModel.updateProxyBaseUrl(raw) },
+                                onResetProxyUrl = { viewModel.resetProxyUrlToDefault() },
+                                onClearProxyError = { viewModel.clearProxyUrlError() },
+                                onTestBackendConnection = { raw -> viewModel.testBackendConnection(raw) },
+                                onBookmarkScanResult = { result -> viewModel.bookmarkScanResult(result) },
                                 onCrossCheckName = { name -> viewModel.crossCheckScientificName(name) },
                                 onSelectCuratedPlant = { plant -> viewModel.selectPlant(plant) },
                                 onAskAboutPlant = { query -> viewModel.startResearchWithQuery(query) }

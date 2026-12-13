@@ -45,6 +45,61 @@ data class SourceReference(
     val evidenceType: String
 )
 
+enum class DocumentCategory(val label: String, val description: String) {
+    CORE_SOURCE(
+        "Green AI Core Sources",
+        "Curated peer-reviewed botanical literature managed by Green AI"
+    ),
+    NOTEBOOK_DOCUMENT(
+        "Notebook Documents",
+        "Research files and notes uploaded into your active Notebook"
+    ),
+    PERSONAL_CURATED(
+        "Personal Curated Sources",
+        "Documents you reviewed and saved to your private personal research library"
+    )
+}
+
+enum class DocumentProcessingStatus(val label: String, val isActive: Boolean, val isFailed: Boolean) {
+    QUEUED("Queued", true, false),
+    EXTRACTING("Extracting Text", true, false),
+    CHUNKING("Cleaning & Chunking", true, false),
+    EMBEDDING("Generating Embeddings", true, false),
+    INDEXED("Indexed & Ready", false, false),
+    FAILED_EXTRACTION("Extraction Failed", false, true),
+    FAILED_EMBEDDING("Embedding Failed", false, true),
+    FAILED_INDEXING("Indexing Failed", false, true);
+
+    companion object {
+        fun fromString(value: String?): DocumentProcessingStatus {
+            return entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: INDEXED
+        }
+    }
+}
+
+enum class QueryCorpusScope(val label: String, val subtitle: String) {
+    ALL_ACTIVE("All Sources", "Core, Notebook & Personal Curated"),
+    NOTEBOOK_ONLY("Notebook Only", "Selected Notebook documents only"),
+    CURATED_LIBRARY("Curated Library", "Core & Personal Curated sources")
+}
+
+enum class RagOutcomeType {
+    GROUNDED_DIRECT,
+    PARTIAL_EVIDENCE,
+    CONFLICTING_EVIDENCE,
+    INSUFFICIENT_EVIDENCE,
+    FAILED_EXTRACTION,
+    FAILED_EMBEDDING,
+    FAILED_INDEXING,
+    FAILED_RETRIEVAL;
+
+    val isTechnicalFailure: Boolean
+        get() = this == FAILED_EXTRACTION ||
+            this == FAILED_EMBEDDING ||
+            this == FAILED_INDEXING ||
+            this == FAILED_RETRIEVAL
+}
+
 @Entity(
     tableName = "document_chunks",
     indices = [
@@ -64,8 +119,53 @@ data class DocumentChunk(
     val section: String,
     val text: String,
     val evidenceTier: EvidenceLevel,
-    val keywords: String
+    val keywords: String,
+    val pageStart: Int? = null,
+    val pageEnd: Int? = null
+) {
+    fun formattedPageRange(): String? {
+        val start = pageStart ?: return null
+        val end = pageEnd ?: start
+        return if (start == end) "p. $start" else "pp. $start–$end"
+    }
+
+    fun isCoreSource(): Boolean {
+        return plantId.startsWith("PLANT-") && sourceId.startsWith("REF-")
+    }
+}
+
+@Entity(
+    tableName = "document_embeddings",
+    indices = [
+        Index(value = ["sourceId"])
+    ]
 )
+data class DocumentEmbedding(
+    @PrimaryKey val chunkId: String,
+    val sourceId: String,
+    val vectorBytes: ByteArray,
+    val dimension: Int = 192,
+    val norm: Float = 1f
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is DocumentEmbedding) return false
+        return chunkId == other.chunkId &&
+            sourceId == other.sourceId &&
+            dimension == other.dimension &&
+            norm == other.norm &&
+            vectorBytes.contentEquals(other.vectorBytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = chunkId.hashCode()
+        result = 31 * result + sourceId.hashCode()
+        result = 31 * result + vectorBytes.contentHashCode()
+        result = 31 * result + dimension
+        result = 31 * result + norm.hashCode()
+        return result
+    }
+}
 
 @Entity(tableName = "medicinal_plants")
 data class MedicinalPlant(
@@ -143,8 +243,25 @@ data class NotebookSource(
     val fileSizeBytes: Long = 0L,
     val formatLabel: String = "NOTE", // "PDF", "TXT", "MD", "CSV", "JSON", "NOTE"
     val isActive: Boolean = true,
-    val timestamp: Long = System.currentTimeMillis()
-)
+    val timestamp: Long = System.currentTimeMillis(),
+    val inNotebook: Boolean = true,
+    val inPersonalCurated: Boolean = false,
+    val promotedAt: Long? = null,
+    val localFilePath: String? = null,
+    val contentHashSha256: String = "",
+    val publicationYear: Int? = null,
+    val pageCount: Int = 0,
+    val embeddingCount: Int = 0,
+    val processingStatus: String = DocumentProcessingStatus.INDEXED.name,
+    val processingError: String? = null,
+    val isActiveInCurated: Boolean = true
+) {
+    fun statusEnum(): DocumentProcessingStatus = DocumentProcessingStatus.fromString(processingStatus)
+    fun isProcessing(): Boolean = statusEnum().isActive
+    fun hasFailed(): Boolean = statusEnum().isFailed
+    fun canPromoteToPersonalCurated(): Boolean =
+        statusEnum() == DocumentProcessingStatus.INDEXED && chunkCount > 0 && !inPersonalCurated
+}
 
 data class ChatMessage(
     val id: String,
@@ -157,7 +274,10 @@ data class ChatMessage(
     val isEvidenceGrounded: Boolean = true,
     val externalNotice: String? = null,
     val isBookmarked: Boolean = false,
-    val researchMode: ResearchMode = ResearchMode.LOCAL_NOTEBOOK_RAG
+    val researchMode: ResearchMode = ResearchMode.LOCAL_NOTEBOOK_RAG,
+    val outcomeType: RagOutcomeType = RagOutcomeType.GROUNDED_DIRECT,
+    val failedSourceIds: List<String> = emptyList(),
+    val suggestedRecoveryAction: String? = null
 )
 
 enum class PlantOrgan(val label: String, val apiValue: String) {
@@ -171,16 +291,41 @@ enum class PlantOrgan(val label: String, val apiValue: String) {
 enum class IdentificationLabel(val title: String, val description: String) {
     IDENTIFICATION_SUGGESTED(
         "Identification suggested",
-        "An online botanical identification service has proposed a plausible species identity."
+        "An optical or AI-assisted botanical service has proposed a candidate species identity."
     ),
     CROSS_REFERENCE_FOUND(
         "Cross-reference found",
-        "The scientific name matches an external authoritative botanical database record."
+        "The candidate scientific name matches an external authoritative botanical database record."
     ),
     UNCERTAIN_IDENTIFICATION(
         "Uncertain identification",
-        "More information or expert botanical assessment is needed."
+        "Confidence is low or results differ; more diagnostic photographs or expert verification are needed."
     )
+}
+
+enum class IdentificationSourceAttribution(val displayText: String) {
+    PLANTNET_ONLY("Identified using Pl@ntNet"),
+    GEMINI_VISION_ONLY("AI-assisted identification using Gemini Vision"),
+    PLANTNET_SUPPLEMENTED_BY_GEMINI("Pl@ntNet result supplemented by Gemini Vision"),
+    MANUAL_TAXONOMY_CHECK("Taxonomic cross-reference lookup")
+}
+
+enum class ScannerFallbackMode(val title: String, val subtitle: String) {
+    RESEARCHER_CONTROLLED(
+        "Researcher-Controlled (Default)",
+        "Ask before trying Gemini Vision if Pl@ntNet is inconclusive or unavailable."
+    ),
+    AUTOMATIC_FALLBACK(
+        "Automatic Fallback",
+        "Automatically invoke Gemini Vision once when Pl@ntNet falls short, with clear notification."
+    );
+
+    companion object {
+        fun fromString(raw: String?): ScannerFallbackMode {
+            return entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
+                ?: RESEARCHER_CONTROLLED
+        }
+    }
 }
 
 data class TaxonomicCrossReference(
@@ -207,6 +352,40 @@ data class AlternativeSpeciesCandidate(
     val reasoning: String = ""
 )
 
+data class PlantNetCandidateAssessment(
+    val scientificName: String,
+    val authorship: String? = null,
+    val family: String = "",
+    val genus: String = "",
+    val commonNames: List<String> = emptyList(),
+    val confidenceScore: Double? = null,
+    val confidenceDocumentation: String? = null,
+    val alternatives: List<AlternativeSpeciesCandidate> = emptyList(),
+    val isSufficient: Boolean = true,
+    val insufficiencyReason: String? = null,
+    val remainingDailyQuota: Int? = null
+)
+
+data class GeminiVisionCandidateAssessment(
+    val scientificName: String,
+    val authorship: String? = null,
+    val family: String = "",
+    val genus: String = "",
+    val commonNames: List<String> = emptyList(),
+    val morphologicalObservations: String = "",
+    val isUncertain: Boolean = true,
+    val uncertaintyReason: String = "",
+    val modelName: String = "Gemini Vision",
+    val alternatives: List<AlternativeSpeciesCandidate> = emptyList()
+)
+
+data class ScannerDisagreement(
+    val hasDisagreement: Boolean,
+    val plantNetScientificName: String,
+    val geminiScientificName: String,
+    val explanation: String
+)
+
 data class PlantScanResult(
     val id: String,
     val primaryScientificName: String,
@@ -215,15 +394,23 @@ data class PlantScanResult(
     val genus: String,
     val commonNames: List<String> = emptyList(),
     val observedOrgans: List<PlantOrgan> = emptyList(),
-    val identificationService: String, // "Pl@ntNet Botanical API" or "Gemini 3.5 Flash Botanical Vision"
-    val confidenceScore: Double? = null, // only if provided by service
+    val identificationService: String,
+    val sourceAttribution: IdentificationSourceAttribution = IdentificationSourceAttribution.PLANTNET_ONLY,
+    val sourceAttributionLabel: String = sourceAttribution.displayText,
+    val automaticFallbackNotice: String? = null,
+    val confidenceScore: Double? = null, // only if provided by Pl@ntNet
     val confidenceDocumentation: String? = null,
     val primaryLabel: IdentificationLabel,
     val morphologicalObservations: String,
     val taxonomicReference: TaxonomicCrossReference? = null,
     val alternatives: List<AlternativeSpeciesCandidate> = emptyList(),
-    val safetyDisclaimer: String = "BOTANICAL IDENTIFICATION CAUTION: Visual plant identification from photographs may be inaccurate. Visual likeness does NOT establish chemical composition or medicinal safety. Do NOT ingest, prepare, or use any plant medicinally based on an AI suggestion. Consult a qualified botanist, pharmacognosist, or medical professional.",
+    val plantNetAssessment: PlantNetCandidateAssessment? = null,
+    val geminiVisionAssessment: GeminiVisionCandidateAssessment? = null,
+    val disagreement: ScannerDisagreement? = null,
+    val preservedSpecimenPaths: List<String> = emptyList(),
+    val safetyDisclaimer: String = "BOTANICAL IDENTIFICATION CAUTION: Visual plant identification and AI-assisted suggestions are NOT confirmed botanical identities. Visual likeness does NOT prove chemical composition, medicinal efficacy, edibility, or safety. Do NOT ingest, prepare, or prescribe any plant based on automated identification. Verify critical specimens against Kew POWO, GBIF, herbarium vouchers, or a qualified botanist.",
     val curatedMonographMatch: MedicinalPlant? = null,
     val timestamp: Long = System.currentTimeMillis()
 )
+
 

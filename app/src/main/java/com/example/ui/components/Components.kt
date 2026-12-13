@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -195,30 +196,43 @@ fun CitationChip(
     modifier: Modifier = Modifier
 ) {
     val colors = GreenAiTheme.colors
+    val pageSuffix = chunk.formattedPageRange()?.let { " • $it" }.orEmpty()
+    val shortTitle = if (chunk.sourceTitle.length > 34) {
+        chunk.sourceTitle.take(31).trimEnd() + "..."
+    } else {
+        chunk.sourceTitle
+    }
+    val chipLabel = if (chunk.isCoreSource()) {
+        "[$index] ${chunk.citation}"
+    } else {
+        "[$index] $shortTitle$pageSuffix"
+    }
+
     Surface(
         color = colors.aiCitationBg,
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(8.dp),
         modifier = modifier
-            .border(0.7.dp, colors.aiCitationBorder, RoundedCornerShape(6.dp))
+            .heightIn(min = 36.dp)
+            .border(0.7.dp, colors.aiCitationBorder, RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
             .testTag("citation_chip_$index")
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
         ) {
             Text(
-                text = "[$index] ${chunk.citation}",
-                fontSize = 11.sp,
+                text = chipLabel,
+                fontSize = 12.sp,
                 color = colors.aiCitationText,
                 fontWeight = FontWeight.Medium
             )
-            Spacer(modifier = Modifier.width(4.dp))
+            Spacer(modifier = Modifier.width(6.dp))
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                 contentDescription = "Inspect source passage",
-                tint = colors.aiCitationText.copy(alpha = 0.7f),
-                modifier = Modifier.size(11.dp)
+                tint = colors.aiCitationText.copy(alpha = 0.75f),
+                modifier = Modifier.size(13.dp)
             )
         }
     }
@@ -231,6 +245,7 @@ fun CitationInspectorDialog(
 ) {
     val colors = GreenAiTheme.colors
     val scrollState = rememberScrollState()
+    val pageLabel = chunk.formattedPageRange()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -241,7 +256,7 @@ fun CitationInspectorDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Source Passage Attribution",
                         fontWeight = FontWeight.Bold,
@@ -249,7 +264,7 @@ fun CitationInspectorDialog(
                         color = colors.textPrimary
                     )
                     Text(
-                        text = "Peer-Reviewed Literature Record",
+                        text = if (chunk.isCoreSource()) "Green AI Core Literature" else "Local Research Document Passage",
                         fontSize = 12.sp,
                         color = colors.textSecondary
                     )
@@ -276,24 +291,34 @@ fun CitationInspectorDialog(
                     text = chunk.sourceTitle,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp,
-                    lineHeight = 19.sp,
+                    lineHeight = 20.sp,
                     color = colors.textPrimary
                 )
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
                 Text(
-                    text = "Authors: ${chunk.authors} (${chunk.year})",
+                    text = "Author / Origin: ${chunk.authors} (${chunk.year})",
                     fontSize = 12.sp,
                     color = colors.textSecondary
                 )
+                if (pageLabel != null) {
+                    Text(
+                        text = "Page Reference: $pageLabel",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (colors.isDark) colors.brandAccent else colors.brandPrimary
+                    )
+                }
+                if (chunk.isCoreSource()) {
+                    Text(
+                        text = "Botanical Subject: ${chunk.plantScientificName}",
+                        fontSize = 12.sp,
+                        fontStyle = FontStyle.Italic,
+                        color = if (colors.isDark) colors.brandAccent else colors.brandPrimary
+                    )
+                }
                 Text(
-                    text = "Botanical Subject: ${chunk.plantScientificName}",
-                    fontSize = 12.sp,
-                    fontStyle = FontStyle.Italic,
-                    color = if (colors.isDark) colors.brandAccent else colors.brandPrimary
-                )
-                Text(
-                    text = "Monograph Section: ${chunk.section}",
+                    text = "Section: ${chunk.section}",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.textPrimary
@@ -317,9 +342,9 @@ fun CitationInspectorDialog(
                     Text(
                         text = chunk.text,
                         fontSize = 13.sp,
-                        lineHeight = 19.sp,
+                        lineHeight = 20.sp,
                         color = colors.textPrimary,
-                        modifier = Modifier.padding(12.dp)
+                        modifier = Modifier.padding(14.dp)
                     )
                 }
             }

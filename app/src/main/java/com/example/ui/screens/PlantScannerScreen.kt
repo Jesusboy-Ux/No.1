@@ -1,17 +1,15 @@
 package com.example.ui.screens
 
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,43 +25,35 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.automirrored.filled.HelpOutline
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AddAPhoto
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocalFlorist
 import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -77,19 +67,18 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import com.example.R
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.data.api.BackendHealthStatus
 import com.example.data.api.ExternalBotanicalPortal
 import com.example.data.api.ScanServiceStatus
-import com.example.data.model.AlternativeSpeciesCandidate
-import com.example.data.model.IdentificationLabel
 import com.example.data.model.MedicinalPlant
 import com.example.data.model.PlantOrgan
 import com.example.data.model.PlantScanResult
-import com.example.data.model.TaxonomicCrossReference
+import com.example.data.model.ScannerFallbackMode
 import com.example.ui.theme.AccentLime
 import com.example.ui.theme.BotanicalDisplayFontFamily
 import com.example.ui.theme.BotanicalGreen
@@ -108,12 +97,27 @@ fun PlantScannerScreen(
     selectedOrgan: PlantOrgan,
     scannerStatus: ScanServiceStatus,
     externalPortals: List<ExternalBotanicalPortal>,
+    proxyBaseUrl: String = "",
+    hasCustomProxyUrl: Boolean = false,
+    proxyUrlError: String? = null,
+    fallbackMode: ScannerFallbackMode = ScannerFallbackMode.RESEARCHER_CONTROLLED,
+    backendHealth: BackendHealthStatus = BackendHealthStatus(),
+    bookmarkedScanIds: Set<String> = emptySet(),
     onSelectOrgan: (PlantOrgan) -> Unit,
     onAddPhoto: (Bitmap, PlantOrgan) -> Unit,
     onRemovePhoto: (Int) -> Unit,
     onUpdatePhotoOrgan: (Int, PlantOrgan) -> Unit,
     onClearScanner: () -> Unit,
     onSubmitIdentification: () -> Unit,
+    onTryGeminiFallback: () -> Unit = {},
+    onContinueWithoutFurtherId: () -> Unit = {},
+    onInspectPartialPlantNet: (PlantScanResult) -> Unit = {},
+    onSetFallbackMode: (ScannerFallbackMode) -> Unit = {},
+    onUpdateProxyUrl: (String) -> Boolean = { true },
+    onResetProxyUrl: () -> Unit = {},
+    onClearProxyError: () -> Unit = {},
+    onTestBackendConnection: (String?) -> Unit = {},
+    onBookmarkScanResult: (PlantScanResult) -> Unit = {},
     onCrossCheckName: (String) -> Unit,
     onSelectCuratedPlant: (MedicinalPlant) -> Unit,
     onAskAboutPlant: (String) -> Unit,
@@ -122,6 +126,7 @@ fun PlantScannerScreen(
     val context = LocalContext.current
     val colors = GreenAiTheme.colors
     var manualLookupQuery by remember { mutableStateOf("") }
+    var showBackendDialog by remember { mutableStateOf(false) }
 
     // Modern Zero-Permission Android Photo Picker
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -135,17 +140,42 @@ fun PlantScannerScreen(
                         onAddPhoto(bitmap, selectedOrgan)
                     }
                 }
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            }
         }
     }
 
-    // Direct Camera Preview Capture (zero runtime camera permissions required)
+    // Direct Camera Preview Capture
     val cameraPreviewLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicturePreview()
     ) { bitmap: Bitmap? ->
         bitmap?.let {
             onAddPhoto(it, selectedOrgan)
         }
+    }
+
+    if (showBackendDialog) {
+        BackendProxySettingsDialog(
+            currentUrl = proxyBaseUrl,
+            hasCustomOverride = hasCustomProxyUrl,
+            validationError = proxyUrlError,
+            backendHealth = backendHealth,
+            onSaveUrl = { raw ->
+                if (onUpdateProxyUrl(raw)) {
+                    showBackendDialog = false
+                }
+            },
+            onResetDefault = {
+                onResetProxyUrl()
+            },
+            onTestConnection = { raw ->
+                onTestBackendConnection(raw)
+            },
+            onDismiss = {
+                onClearProxyError()
+                showBackendDialog = false
+            }
+        )
     }
 
     Column(
@@ -192,7 +222,7 @@ fun PlantScannerScreen(
                         color = colors.textPrimary
                     )
                     Text(
-                        text = "AI Optical Taxonomy & Kew POWO Cross-Verification",
+                        text = "Pl@ntNet Primary • Optional Gemini Vision • Kew POWO Verification",
                         fontSize = 11.sp,
                         color = colors.textSecondary
                     )
@@ -205,7 +235,7 @@ fun PlantScannerScreen(
             Surface(
                 color = colors.surfaceCard,
                 shape = RoundedCornerShape(10.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, colors.borderSubtle),
+                border = BorderStroke(1.dp, colors.borderSubtle),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
@@ -218,9 +248,145 @@ fun PlantScannerScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Take or upload specimen photographs of leaves, flowers, fruits, or bark. Green AI queries online botanical identification services (Pl@ntNet API & Gemini Vision) and cross-checks scientific names against authoritative global taxonomy databases (Kew Gardens POWO & GBIF).",
+                        text = "Upload up to 5 tagged specimen photographs. Green AI queries Pl@ntNet first through our secure server proxy. If Pl@ntNet lacks sufficient detail, you can invoke Gemini Vision as an optional secondary aid—always attributed transparently and cross-checked with Kew POWO & GBIF.",
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
+                        color = colors.textSecondary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Service Connection & Fallback Mode Controls
+            Surface(
+                color = colors.surfaceCard,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, colors.borderSubtle),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("scanner_service_config_card")
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CloudQueue,
+                                contentDescription = null,
+                                tint = if (proxyBaseUrl.isNotBlank()) BotanicalGreen else colors.warningBannerBorder,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = if (proxyBaseUrl.isNotBlank()) "Proxy Endpoint Configured" else "Proxy Endpoint Needed",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = if (proxyBaseUrl.isNotBlank()) proxyBaseUrl else "Tap Backend URL to connect your proxy",
+                                    fontSize = 11.sp,
+                                    color = colors.textSecondary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        OutlinedButton(
+                            onClick = { showBackendDialog = true },
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, if (colors.isDark) colors.brandAccent else colors.brandPrimary),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = if (colors.isDark) colors.brandAccent else colors.brandPrimary
+                            ),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("configure_backend_button")
+                        ) {
+                            Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Backend URL", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = colors.borderSubtle)
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Text(
+                        text = "GEMINI VISION SECONDARY FALLBACK MODE",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.7.sp,
+                        color = if (colors.isDark) colors.brandAccent else colors.brandPrimary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val isControlled = fallbackMode == ScannerFallbackMode.RESEARCHER_CONTROLLED
+                        FilterChip(
+                            selected = isControlled,
+                            onClick = { onSetFallbackMode(ScannerFallbackMode.RESEARCHER_CONTROLLED) },
+                            label = {
+                                Text(
+                                    "Ask Me (Default)",
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isControlled) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = if (colors.isDark) colors.brandAccent else colors.brandPrimary,
+                                selectedLabelColor = if (colors.isDark) DeepTealDark else AccentLime,
+                                containerColor = colors.surfaceElevated,
+                                labelColor = colors.textPrimary
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("mode_researcher_controlled")
+                        )
+
+                        FilterChip(
+                            selected = !isControlled,
+                            onClick = { onSetFallbackMode(ScannerFallbackMode.AUTOMATIC_FALLBACK) },
+                            label = {
+                                Text(
+                                    "Auto Fallback",
+                                    fontSize = 12.sp,
+                                    fontWeight = if (!isControlled) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = if (colors.isDark) colors.brandAccent else colors.brandPrimary,
+                                selectedLabelColor = if (colors.isDark) DeepTealDark else AccentLime,
+                                containerColor = colors.surfaceElevated,
+                                labelColor = colors.textPrimary
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("mode_automatic_fallback")
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = fallbackMode.subtitle,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
                         color = colors.textSecondary
                     )
                 }
@@ -318,7 +484,7 @@ fun PlantScannerScreen(
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = if (colors.isDark) colors.brandAccent else colors.brandPrimary
                     ),
-                    border = androidx.compose.foundation.BorderStroke(
+                    border = BorderStroke(
                         1.dp,
                         if (colors.isDark) colors.brandAccent else colors.brandPrimary
                     ),
@@ -359,7 +525,7 @@ fun PlantScannerScreen(
                         Surface(
                             color = colors.surfaceCard,
                             shape = RoundedCornerShape(8.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, colors.borderSubtle),
+                            border = BorderStroke(1.dp, colors.borderSubtle),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -404,7 +570,9 @@ fun PlantScannerScreen(
 
                                 IconButton(
                                     onClick = { onRemovePhoto(index) },
-                                    modifier = Modifier.testTag("remove_photo_$index")
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("remove_photo_$index")
                                 ) {
                                     Icon(Icons.Default.Delete, contentDescription = "Remove photo", tint = SafetyAlertBorder)
                                 }
@@ -432,7 +600,7 @@ fun PlantScannerScreen(
                         Icon(Icons.Default.Search, contentDescription = null, tint = DeepTealDark)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Identify Specimen Online",
+                            text = "Identify with Pl@ntNet",
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp
                         )
@@ -444,7 +612,7 @@ fun PlantScannerScreen(
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = if (colors.isDark) colors.brandAccent else colors.brandPrimary
                         ),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, colors.borderSubtle),
+                        border = BorderStroke(1.dp, colors.borderSubtle),
                         modifier = Modifier.height(50.dp)
                     ) {
                         Text("Reset", fontSize = 13.sp)
@@ -457,82 +625,18 @@ fun PlantScannerScreen(
             // Scanner Status / Progress
             when (scannerStatus) {
                 is ScanServiceStatus.Idle -> {
-                    // Manual Taxonomic Verification Section
-                    Surface(
-                        color = colors.surfaceCard,
-                        shape = RoundedCornerShape(10.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, colors.borderSubtle),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.LocalFlorist, contentDescription = null, tint = BotanicalGreen, modifier = Modifier.size(20.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Taxonomic Cross-Reference Lookup",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.textPrimary
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Have a candidate scientific name from field observation or literature? Validate it directly against Kew Gardens Plants of the World Online (POWO) and the GBIF Backbone Taxonomy without uploading an image.",
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                                color = colors.textSecondary
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedTextField(
-                                    value = manualLookupQuery,
-                                    onValueChange = { manualLookupQuery = it },
-                                    placeholder = { Text("e.g. Vernonia amygdalina or Artemisia afra", fontSize = 12.sp, color = colors.textMuted) },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(8.dp),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedTextColor = colors.textPrimary,
-                                        unfocusedTextColor = colors.textPrimary,
-                                        focusedBorderColor = if (colors.isDark) colors.brandAccent else colors.brandPrimary,
-                                        unfocusedBorderColor = colors.borderSubtle,
-                                        focusedContainerColor = colors.surfaceElevated,
-                                        unfocusedContainerColor = colors.surfaceElevated,
-                                        cursorColor = if (colors.isDark) colors.brandAccent else colors.brandPrimary
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("manual_taxon_input")
-                                )
-
-                                Button(
-                                    onClick = { onCrossCheckName(manualLookupQuery) },
-                                    shape = RoundedCornerShape(8.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (colors.isDark) colors.brandAccent else colors.brandPrimary,
-                                        contentColor = if (colors.isDark) DeepTealDark else PureWhite
-                                    ),
-                                    enabled = manualLookupQuery.isNotBlank(),
-                                    modifier = Modifier
-                                        .height(52.dp)
-                                        .testTag("manual_taxon_check_button")
-                                ) {
-                                    Text("Verify Taxon", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                    }
+                    ManualTaxonomicLookupCard(
+                        query = manualLookupQuery,
+                        onQueryChange = { manualLookupQuery = it },
+                        onVerify = { onCrossCheckName(manualLookupQuery) }
+                    )
                 }
 
                 is ScanServiceStatus.Analyzing -> {
                     Surface(
                         color = colors.surfaceCard,
                         shape = RoundedCornerShape(10.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, colors.borderSubtle),
+                        border = BorderStroke(1.dp, colors.borderSubtle),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -548,7 +652,7 @@ fun PlantScannerScreen(
                             )
                             Spacer(modifier = Modifier.height(16.dp))
                             Text(
-                                text = "Botanical Intelligence Pipeline Active",
+                                text = "Botanical Identification Pipeline Active",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp,
                                 color = colors.textPrimary
@@ -564,20 +668,32 @@ fun PlantScannerScreen(
                     }
                 }
 
+                is ScanServiceStatus.AwaitingFallbackDecision -> {
+                    AwaitingFallbackDecisionCard(
+                        status = scannerStatus,
+                        onTryGeminiVision = onTryGeminiFallback,
+                        onContinueWithoutFurtherId = onContinueWithoutFurtherId,
+                        onRetryPlantNet = onSubmitIdentification
+                    )
+                }
+
                 is ScanServiceStatus.Success -> {
                     PlantScanResultView(
                         result = scannerStatus.result,
+                        scannedPhotos = scannedPhotos,
+                        isBookmarked = bookmarkedScanIds.contains(scannerStatus.result.id),
+                        onBookmarkScanResult = { onBookmarkScanResult(scannerStatus.result) },
                         onSelectCuratedPlant = onSelectCuratedPlant,
                         onAskAboutPlant = onAskAboutPlant,
                         onReset = onClearScanner
                     )
                 }
 
-                is ScanServiceStatus.MissingCredentials -> {
+                is ScanServiceStatus.MissingConfiguration -> {
                     Surface(
                         color = colors.surfaceCard,
                         shape = RoundedCornerShape(10.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, colors.borderSubtle),
+                        border = BorderStroke(1.dp, colors.borderSubtle),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(18.dp)) {
@@ -590,7 +706,7 @@ fun PlantScannerScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "Identification Engine Configuration",
+                                    text = "Backend Proxy Configuration Required",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 15.sp,
                                     color = colors.textPrimary
@@ -604,77 +720,111 @@ fun PlantScannerScreen(
                                 color = colors.textSecondary
                             )
 
-                            Spacer(modifier = Modifier.height(16.dp))
-                            HorizontalDivider(color = colors.borderSubtle)
                             Spacer(modifier = Modifier.height(14.dp))
-
-                            Text(
-                                text = "AUTHORITATIVE BOTANICAL PORTALS & OPEN REFERENCES",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.8.sp,
-                                color = if (colors.isDark) colors.brandAccent else colors.brandPrimary
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            scannerStatus.availableExternalPortals.forEach { portal ->
-                                ExternalPortalCard(portal = portal)
-                                Spacer(modifier = Modifier.height(8.dp))
+                            Button(
+                                onClick = { showBackendDialog = true },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = AccentLime,
+                                    contentColor = DeepTealDark
+                                ),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                            ) {
+                                Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Configure Backend URL", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             }
+
+                            Spacer(modifier = Modifier.height(16.dp))
+                            ManualTaxonomicLookupCard(
+                                query = manualLookupQuery,
+                                onQueryChange = { manualLookupQuery = it },
+                                onVerify = { onCrossCheckName(manualLookupQuery) }
+                            )
                         }
                     }
                 }
 
                 is ScanServiceStatus.Error -> {
-                    Surface(
-                        color = SafetyAlertBg,
-                        shape = RoundedCornerShape(10.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, SafetyAlertBorder),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Warning, contentDescription = null, tint = SafetyAlertBorder, modifier = Modifier.size(20.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Surface(
+                            color = SafetyAlertBg,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, SafetyAlertBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Warning, contentDescription = null, tint = SafetyAlertBorder, modifier = Modifier.size(20.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Botanical Identification Notice",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        color = SafetyAlertText
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = "Botanical Identification Pipeline Error",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
+                                    text = scannerStatus.message,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
                                     color = SafetyAlertText
                                 )
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = scannerStatus.message,
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                                color = SafetyAlertText
-                            )
+                                scannerStatus.suggestion?.let { tip ->
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = tip,
+                                        fontSize = 11.sp,
+                                        lineHeight = 16.sp,
+                                        color = SafetyAlertText.copy(alpha = 0.9f)
+                                    )
+                                }
 
-                            if (scannerStatus.canRetry) {
                                 Spacer(modifier = Modifier.height(12.dp))
-                                Button(
-                                    onClick = onSubmitIdentification,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (colors.isDark) colors.brandAccent else colors.brandPrimary,
-                                        contentColor = if (colors.isDark) DeepTealDark else PureWhite
-                                    ),
-                                    shape = RoundedCornerShape(6.dp),
-                                    modifier = Modifier.height(40.dp)
-                                ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Retry Identification", fontSize = 12.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (scannerStatus.canRetry) {
+                                        Button(
+                                            onClick = onSubmitIdentification,
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = if (colors.isDark) colors.brandAccent else colors.brandPrimary,
+                                                contentColor = if (colors.isDark) DeepTealDark else PureWhite
+                                            ),
+                                            shape = RoundedCornerShape(6.dp),
+                                            modifier = Modifier.height(48.dp)
+                                        ) {
+                                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Retry Identification", fontSize = 12.sp)
+                                        }
+                                    }
+                                    scannerStatus.partialPlantNetResult?.let { partial ->
+                                        OutlinedButton(
+                                            onClick = { onInspectPartialPlantNet(partial) },
+                                            shape = RoundedCornerShape(6.dp),
+                                            modifier = Modifier.height(48.dp)
+                                        ) {
+                                            Text("Inspect Partial Pl@ntNet Result", fontSize = 12.sp)
+                                        }
+                                    }
                                 }
                             }
                         }
+
+                        ManualTaxonomicLookupCard(
+                            query = manualLookupQuery,
+                            onQueryChange = { manualLookupQuery = it },
+                            onVerify = { onCrossCheckName(manualLookupQuery) }
+                        )
                     }
                 }
             }
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            // Authoritative External References List (Always visible as reference)
+            // Authoritative External References List
             Text(
                 text = "ESTABLISHED BOTANICAL REFERENCE SOURCES",
                 fontSize = 11.sp,
@@ -693,586 +843,213 @@ fun PlantScannerScreen(
 }
 
 @Composable
-fun PlantScanResultView(
-    result: PlantScanResult,
-    onSelectCuratedPlant: (MedicinalPlant) -> Unit,
-    onAskAboutPlant: (String) -> Unit,
-    onReset: () -> Unit
+private fun ManualTaxonomicLookupCard(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onVerify: () -> Unit
 ) {
-    val context = LocalContext.current
     val colors = GreenAiTheme.colors
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("scan_result_view"),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+    Surface(
+        color = colors.surfaceCard,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, colors.borderSubtle),
+        modifier = Modifier.fillMaxWidth()
     ) {
-        // Result Primary Card
-        Surface(
-            color = colors.surfaceCard,
-            shape = RoundedCornerShape(12.dp),
-            border = androidx.compose.foundation.BorderStroke(
-                1.5.dp,
-                if (colors.isDark) colors.brandAccent.copy(alpha = 0.5f) else colors.brandPrimary.copy(alpha = 0.3f)
-            ),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                // Label Badge strictly adhering to instructions
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val (badgeBg, badgeText, badgeIcon) = when (result.primaryLabel) {
-                        IdentificationLabel.IDENTIFICATION_SUGGESTED ->
-                            Triple(AccentLime, DeepTealDark, Icons.Default.AutoAwesome)
-                        IdentificationLabel.CROSS_REFERENCE_FOUND ->
-                            Triple(BotanicalGreen, DeepTealDark, Icons.Default.CheckCircle)
-                        IdentificationLabel.UNCERTAIN_IDENTIFICATION ->
-                            Triple(SafetyAlertBg, SafetyAlertText, Icons.AutoMirrored.Filled.HelpOutline)
-                    }
-
-                    Surface(
-                        color = badgeBg,
-                        shape = RoundedCornerShape(6.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Icon(badgeIcon, contentDescription = null, tint = badgeText, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = result.primaryLabel.title,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = badgeText
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = result.identificationService,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.textSecondary
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Scientific Name & Authority
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.LocalFlorist, contentDescription = null, tint = BotanicalGreen, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = result.primaryScientificName,
-                    fontStyle = FontStyle.Italic,
+                    text = "Taxonomic Cross-Reference Lookup",
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 22.sp,
-                    color = colors.textPrimary
-                )
-                result.authorship?.let {
-                    Text(
-                        text = "Authority: $it",
-                        fontSize = 12.sp,
-                        color = colors.textSecondary
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "Family: ",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp,
-                        color = colors.textPrimary
-                    )
-                    Text(
-                        text = result.family,
-                        fontSize = 13.sp,
-                        color = colors.textPrimary
-                    )
-                    if (result.genus.isNotBlank()) {
-                        Text(
-                            text = "  •  Genus: ",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp,
-                            color = colors.textPrimary
-                        )
-                        Text(
-                            text = result.genus,
-                            fontStyle = FontStyle.Italic,
-                            fontSize = 13.sp,
-                            color = colors.textPrimary
-                        )
-                    }
-                }
-
-                if (result.commonNames.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Common Names: ${result.commonNames.joinToString(", ")}",
-                        fontSize = 12.sp,
-                        color = colors.textSecondary
-                    )
-                }
-
-                // Confidence score only if provided by service
-                if (result.confidenceScore != null && result.confidenceDocumentation != null) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Surface(
-                        color = colors.surfaceElevated,
-                        shape = RoundedCornerShape(6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "Service Confidence Index: ",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp,
-                                    color = colors.textPrimary
-                                )
-                                Text(
-                                    text = "${(result.confidenceScore * 100).toInt()}%",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp,
-                                    color = if (colors.isDark) colors.brandAccent else colors.brandPrimary
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = result.confidenceDocumentation,
-                                fontSize = 11.sp,
-                                lineHeight = 15.sp,
-                                color = colors.textSecondary
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-                HorizontalDivider(color = colors.borderSubtle)
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Morphological Observations
-                Text(
-                    text = "MORPHOLOGICAL CHARACTERISTICS OBSERVED",
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.8.sp,
-                    color = if (colors.isDark) colors.brandAccent else colors.brandPrimary
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = result.morphologicalObservations,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
                     color = colors.textPrimary
                 )
             }
-        }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Validate a candidate scientific name directly against Kew Gardens Plants of the World Online (POWO) and the GBIF Backbone Taxonomy without uploading an image.",
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = colors.textSecondary
+            )
+            Spacer(modifier = Modifier.height(12.dp))
 
-        // Authoritative Taxonomic Cross-Reference Card
-        result.taxonomicReference?.let { ref ->
-            Surface(
-                color = colors.surfaceCard,
-                shape = RoundedCornerShape(10.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, BotanicalGreen),
-                modifier = Modifier.fillMaxWidth()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    placeholder = { Text("e.g. Vernonia amygdalina or Artemisia afra", fontSize = 12.sp, color = colors.textMuted) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(8.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = colors.textPrimary,
+                        unfocusedTextColor = colors.textPrimary,
+                        focusedBorderColor = if (colors.isDark) colors.brandAccent else colors.brandPrimary,
+                        unfocusedBorderColor = colors.borderSubtle,
+                        focusedContainerColor = colors.surfaceElevated,
+                        unfocusedContainerColor = colors.surfaceElevated,
+                        cursorColor = if (colors.isDark) colors.brandAccent else colors.brandPrimary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("manual_taxon_input")
+                )
+
+                Button(
+                    onClick = onVerify,
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (colors.isDark) colors.brandAccent else colors.brandPrimary,
+                        contentColor = if (colors.isDark) DeepTealDark else PureWhite
+                    ),
+                    enabled = query.isNotBlank(),
+                    modifier = Modifier
+                        .height(52.dp)
+                        .testTag("manual_taxon_check_button")
+                ) {
+                    Text("Verify Taxon", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BackendProxySettingsDialog(
+    currentUrl: String,
+    hasCustomOverride: Boolean,
+    validationError: String?,
+    backendHealth: BackendHealthStatus,
+    onSaveUrl: (String) -> Unit,
+    onResetDefault: () -> Unit,
+    onTestConnection: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = GreenAiTheme.colors
+    var urlInput by remember(currentUrl) { mutableStateOf(currentUrl) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surfaceCard,
+        title = {
+            Text(
+                text = "Botanical Proxy Connection",
+                fontWeight = FontWeight.Bold,
+                fontSize = 17.sp,
+                color = colors.textPrimary
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Enter the public HTTPS URL of your deployed Green AI Node.js proxy (e.g. Cloud Run or Render). API keys stay strictly on that server and are never stored in this app.",
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = colors.textSecondary
+                )
+
+                OutlinedTextField(
+                    value = urlInput,
+                    onValueChange = { urlInput = it },
+                    label = { Text("Backend Proxy URL", fontSize = 12.sp) },
+                    placeholder = { Text("https://green-ai-plantnet-proxy.onrender.com", fontSize = 12.sp) },
+                    singleLine = true,
+                    isError = validationError != null,
+                    supportingText = validationError?.let { err ->
+                        { Text(err, fontSize = 11.sp, color = SafetyAlertBorder) }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("backend_url_input")
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onTestConnection(urlInput) },
+                        enabled = !backendHealth.isChecking && urlInput.isNotBlank(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("test_backend_connection_button")
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = BotanicalGreen, modifier = Modifier.size(18.dp))
+                        if (backendHealth.isChecking) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text("Test Health", fontSize = 12.sp)
+                        }
+                    }
+
+                    if (hasCustomOverride) {
+                        TextButton(
+                            onClick = {
+                                onResetDefault()
+                                urlInput = ""
+                            },
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Text("Reset", fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                if (backendHealth.statusMessage.isNotBlank()) {
+                    Surface(
+                        color = if (backendHealth.isReachable) BotanicalGreen.copy(alpha = 0.14f) else colors.surfaceElevated,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (backendHealth.isReachable) BotanicalGreen else colors.borderSubtle
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (backendHealth.isReachable) Icons.Default.CheckCircle else Icons.Default.Info,
+                                contentDescription = null,
+                                tint = if (backendHealth.isReachable) BotanicalGreen else colors.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Authoritative Cross-Reference Found",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
+                                text = backendHealth.statusMessage,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
                                 color = colors.textPrimary
                             )
                         }
-                        Surface(
-                            color = BotanicalGreen.copy(alpha = 0.2f),
-                            shape = RoundedCornerShape(4.dp)
-                        ) {
-                            Text(
-                                text = ref.taxonomicStatus,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (colors.isDark) AccentLime else DeepTealDark,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "The botanical name '${ref.canonicalName}' matches a validated taxon in the ${ref.sourceName}. Rank: ${ref.rank}, Family: ${ref.family}.",
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        color = colors.textSecondary
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Note: Database cross-referencing confirms this botanical name is formally established; it does not substitute for physical voucher specimen verification by a certified herbarium.",
-                        fontSize = 11.sp,
-                        fontStyle = FontStyle.Italic,
-                        lineHeight = 15.sp,
-                        color = colors.textSecondary
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(ref.powoUrl))
-                                context.startActivity(intent)
-                            },
-                            shape = RoundedCornerShape(6.dp),
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp,
-                                if (colors.isDark) colors.brandAccent else colors.brandPrimary
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = if (colors.isDark) colors.brandAccent else colors.brandPrimary
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(40.dp)
-                        ) {
-                            Text("Kew POWO", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(12.dp))
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(ref.worldFloraOnlineUrl))
-                                context.startActivity(intent)
-                            },
-                            shape = RoundedCornerShape(6.dp),
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp,
-                                if (colors.isDark) colors.brandAccent else colors.brandPrimary
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = if (colors.isDark) colors.brandAccent else colors.brandPrimary
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(40.dp)
-                        ) {
-                            Text("WFO Flora", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(12.dp))
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(ref.gbifUrl))
-                                context.startActivity(intent)
-                            },
-                            shape = RoundedCornerShape(6.dp),
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp,
-                                if (colors.isDark) colors.brandAccent else colors.brandPrimary
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = if (colors.isDark) colors.brandAccent else colors.brandPrimary
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(40.dp)
-                        ) {
-                            Text("GBIF", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(12.dp))
-                        }
                     }
                 }
             }
-        }
-
-        // Curated Knowledge Base Match Card (if exists)
-        result.curatedMonographMatch?.let { plant ->
-            Surface(
-                color = if (colors.isDark) colors.surfaceElevated else PrimaryDeepTeal,
-                shape = RoundedCornerShape(10.dp),
-                border = if (colors.isDark) androidx.compose.foundation.BorderStroke(1.dp, colors.borderSubtle) else null,
-                modifier = Modifier.fillMaxWidth()
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSaveUrl(urlInput) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (colors.isDark) colors.brandAccent else colors.brandPrimary,
+                    contentColor = if (colors.isDark) DeepTealDark else PureWhite
+                ),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("save_backend_url_button")
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.LocalFlorist, contentDescription = null, tint = AccentLime, modifier = Modifier.size(20.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Curated Ethnobotanical Record Available",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp,
-                            color = PureWhite
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Green AI maintains a verified peer-reviewed monograph for ${plant.scientificName} (${plant.commonNames.firstOrNull() ?: ""}), including documented African traditional uses and laboratory phytochemical literature.",
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        color = PureWhite.copy(alpha = 0.85f)
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = { onSelectCuratedPlant(plant) },
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentLime, contentColor = DeepTealDark),
-                            shape = RoundedCornerShape(6.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp)
-                        ) {
-                            Text("View Monograph", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-
-                        OutlinedButton(
-                            onClick = { onAskAboutPlant("What are the documented pharmacological properties and safety warnings for ${plant.scientificName}?") },
-                            shape = RoundedCornerShape(6.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = PureWhite),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, PureWhite.copy(alpha = 0.4f)),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp)
-                        ) {
-                            Icon(Icons.Default.Psychology, contentDescription = null, tint = AccentLime, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Research with AI", fontSize = 12.sp)
-                        }
-                    }
-                }
+                Text("Save URL", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.height(48.dp)) {
+                Text("Cancel")
             }
         }
-
-        // Plausible Alternatives Section
-        if (result.alternatives.isNotEmpty()) {
-            Surface(
-                color = colors.surfaceCard,
-                shape = RoundedCornerShape(10.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, colors.borderSubtle),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "PLAUSIBLE ALTERNATIVES & LOOKALIKES",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp,
-                        color = if (colors.isDark) colors.brandAccent else colors.brandPrimary
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Multiple botanical species share morphological overlap. When visual diagnostic characters are inconclusive, consider these alternatives:",
-                        fontSize = 12.sp,
-                        color = colors.textSecondary
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    result.alternatives.forEach { alt ->
-                        AlternativeCandidateRow(alt = alt)
-                        Spacer(modifier = Modifier.height(8.dp))
-                    }
-                }
-            }
-        }
-
-        // Mandatory Prominent Medical & Botanical Safety Warning Banner
-        Surface(
-            color = colors.warningBannerBg,
-            shape = RoundedCornerShape(10.dp),
-            border = androidx.compose.foundation.BorderStroke(1.5.dp, colors.warningBannerBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Default.Warning,
-                        contentDescription = null,
-                        tint = colors.warningBannerBorder,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "CRITICAL BOTANICAL SAFETY & CLINICAL WARNING",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        letterSpacing = 0.5.sp,
-                        color = colors.warningBannerText
-                    )
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = result.safetyDisclaimer,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    color = colors.warningBannerText
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "A photographic suggestion does NOT prove chemical composition, medicinal efficacy, or safety. Do NOT ingest or prepare any medicinal remedy based on automated identification. Always consult a certified botanist, pharmacognosist, or medical practitioner.",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    lineHeight = 16.sp,
-                    color = colors.warningBannerText
-                )
-            }
-        }
-
-        // Scan Again Button
-        Button(
-            onClick = onReset,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = if (colors.isDark) colors.brandAccent else colors.brandPrimary,
-                contentColor = if (colors.isDark) DeepTealDark else PureWhite
-            ),
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-        ) {
-            Icon(
-                Icons.Default.Refresh,
-                contentDescription = null,
-                tint = if (colors.isDark) DeepTealDark else AccentLime
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text("Scan Another Specimen", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        }
-    }
-}
-
-@Composable
-fun AlternativeCandidateRow(alt: AlternativeSpeciesCandidate) {
-    val colors = GreenAiTheme.colors
-
-    Surface(
-        color = colors.surfaceElevated,
-        shape = RoundedCornerShape(6.dp),
-        border = androidx.compose.foundation.BorderStroke(0.5.dp, colors.borderSubtle),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = alt.scientificName,
-                    fontStyle = FontStyle.Italic,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                    color = colors.textPrimary
-                )
-                if (alt.scorePercentage != null) {
-                    Text(
-                        text = "${alt.scorePercentage.toInt()}% match",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (colors.isDark) colors.brandAccent else colors.brandPrimary
-                    )
-                }
-            }
-
-            if (alt.family.isNotBlank()) {
-                Text(
-                    text = "Family: ${alt.family}",
-                    fontSize = 11.sp,
-                    color = colors.textSecondary
-                )
-            }
-
-            if (alt.commonNames.isNotEmpty()) {
-                Text(
-                    text = "Common: ${alt.commonNames.joinToString(", ")}",
-                    fontSize = 11.sp,
-                    color = colors.textSecondary
-                )
-            }
-
-            if (alt.reasoning.isNotBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = alt.reasoning,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    color = colors.textPrimary
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun ExternalPortalCard(portal: ExternalBotanicalPortal) {
-    val context = LocalContext.current
-    val colors = GreenAiTheme.colors
-
-    Surface(
-        color = colors.surfaceCard,
-        shape = RoundedCornerShape(8.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, colors.borderSubtle),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(portal.url))
-                context.startActivity(intent)
-            }
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = portal.name,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                    color = colors.textPrimary
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = portal.description,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    color = colors.textSecondary
-                )
-            }
-
-            Spacer(modifier = Modifier.width(8.dp))
-
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                contentDescription = "Open portal",
-                tint = if (colors.isDark) colors.brandAccent else colors.brandPrimary,
-                modifier = Modifier.size(16.dp)
-            )
-        }
-    }
+    )
 }
