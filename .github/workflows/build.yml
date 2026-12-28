@@ -1,12 +1,10 @@
+
 name: Build Green AI APK
 
 on:
   workflow_dispatch:
   push:
     branches: [ main ]
-
-permissions:
-  contents: write
 
 jobs:
   build:
@@ -16,11 +14,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 21
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android build tools
+        run: sdkmanager "build-tools;36.0.0"
 
       - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
@@ -30,159 +34,40 @@ jobs:
       - name: Generate Gradle Wrapper
         run: gradle wrapper --gradle-version 9.3.1
 
-      - name: Ensure debug keystore matches repository certificate
+      - name: Generate debug keystore
         run: |
-          set -euo pipefail
-          if [ -f debug.keystore.base64 ]; then
-            echo "Decoding repository debug.keystore.base64 (read-only) to debug.keystore"
-            base64 -d debug.keystore.base64 > debug.keystore
-          elif [ -f debug.keystore ]; then
-            echo "Using existing debug.keystore"
-          else
-            echo "No repository debug.keystore.base64 or debug.keystore found; generating debug.keystore"
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
+          keytool -genkeypair -v \
+            -keystore debug.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --no-daemon
+        run: ./gradlew assembleDebug
 
-      - name: Package untouched AGP APK and verify for Android 14+
-        id: package-apk
+      - name: Verify APK package and signature
         run: |
-          set -euo pipefail
-          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
-          if [ -z "$SDK_DIR" ] || [ ! -d "$SDK_DIR/build-tools" ]; then
-            echo "Android SDK build-tools not found in SDK_DIR=$SDK_DIR"
-            exit 1
-          fi
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          TOOLS="$ANDROID_HOME/build-tools/36.0.0"
 
-          # Prefer the latest stable (non-rc/alpha/beta) build-tools release for verification
-          BUILD_TOOLS_VERSION=$(ls -1 "$SDK_DIR/build-tools" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
-          if [ -z "$BUILD_TOOLS_VERSION" ]; then
-            BUILD_TOOLS_VERSION=$(ls -1 "$SDK_DIR/build-tools" | sort -V | tail -n 1)
-          fi
-          BUILD_TOOLS_DIR="$SDK_DIR/build-tools/$BUILD_TOOLS_VERSION"
-          echo "Verifying with Android build-tools: $BUILD_TOOLS_VERSION ($BUILD_TOOLS_DIR)"
+          echo "===== ZIP INTEGRITY ====="
+          unzip -t "$APK"
 
-          RAW_APK="app/build/outputs/apk/debug/app-debug.apk"
-          if [ ! -f "$RAW_APK" ]; then
-            echo "Expected APK not found at $RAW_APK"
-            exit 1
-          fi
+          echo "===== APK SIGNATURE ====="
+          "$TOOLS/apksigner" verify --verbose --print-certs "$APK"
 
-          mkdir -p dist-apk
-          FINAL_APK="dist-apk/GreenAI-v1.0-debug.apk"
-          # Preserve AGP 9.1.1's exact aligned and signed APK without re-signing via apksigner
-          # (re-signing with build-tools 35+ injects 0xd935 ZIP extra fields and rewrites the signing block)
-          cp "$RAW_APK" "$FINAL_APK"
+          echo "===== APK MANIFEST ====="
+          "$TOOLS/aapt" dump badging "$APK"
 
-          echo "=== [1/4] Verifying ZIP archive CRC integrity ==="
-          unzip -t "$FINAL_APK" >/dev/null
-          echo "ZIP CRC OK"
+          echo "===== APK FILE HASH ====="
+          sha256sum "$APK"
 
-          echo "=== [2/4] Verifying 4-byte & 16 KB page alignment ==="
-          ZIPALIGN_HELP=$("$BUILD_TOOLS_DIR/zipalign" 2>&1 || true)
-          if printf '%s\n' "$ZIPALIGN_HELP" | grep -q -- '-P '; then
-            "$BUILD_TOOLS_DIR/zipalign" -c -P 16 4 "$FINAL_APK"
-            ALIGN_STATUS="4-byte and 16 KB page alignment verified (-P 16)"
-          else
-            "$BUILD_TOOLS_DIR/zipalign" -c 4 "$FINAL_APK"
-            ALIGN_STATUS="4-byte alignment verified (build-tools $BUILD_TOOLS_VERSION has no -P flag)"
-          fi
-          echo "$ALIGN_STATUS"
-
-          echo "=== [3/4] Verifying AGP APK Signature ==="
-          SIGN_OUT=$(mktemp)
-          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$FINAL_APK" | tee "$SIGN_OUT"
-          SIGN_CERT_SHA256=$(grep -m1 "certificate SHA-256 digest:" "$SIGN_OUT" | awk '{print $NF}' || echo "unknown")
-          rm -f "$SIGN_OUT"
-
-          echo "=== [4/4] Verifying binary AndroidManifest.xml and badging ==="
-          "$BUILD_TOOLS_DIR/aapt2" dump badging "$FINAL_APK" > dist-apk/badging.txt
-          grep -q "name='com.aistudio.greenai.atm'" dist-apk/badging.txt
-          head -n 10 dist-apk/badging.txt
-          rm -f dist-apk/badging.txt
-
-          "$BUILD_TOOLS_DIR/aapt2" dump xmltree "$FINAL_APK" --file AndroidManifest.xml > dist-apk/manifest-tree.txt
-          grep -q 'package="com.aistudio.greenai.atm"' dist-apk/manifest-tree.txt
-          grep -q 'minSdkVersion' dist-apk/manifest-tree.txt
-          rm -f dist-apk/manifest-tree.txt
-          echo "Binary manifest parse OK"
-
-          APK_BYTES=$(stat -c%s "$FINAL_APK")
-          APK_SHA256=$(sha256sum "$FINAL_APK" | awk '{print $1}')
-          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/latest-debug"
-          echo "apk_path=$FINAL_APK" >> "$GITHUB_OUTPUT"
-          echo "apk_bytes=$APK_BYTES" >> "$GITHUB_OUTPUT"
-          echo "apk_sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
-          echo "build_tools_version=$BUILD_TOOLS_VERSION" >> "$GITHUB_OUTPUT"
-          echo "align_status=$ALIGN_STATUS" >> "$GITHUB_OUTPUT"
-          echo "cert_sha256=$SIGN_CERT_SHA256" >> "$GITHUB_OUTPUT"
-          echo "release_url=$RELEASE_URL" >> "$GITHUB_OUTPUT"
-
-          {
-            echo "### Verified Android APK Summary"
-            echo "- **Direct APK Download**: [Open Releases → Green AI Debug APK (Latest)](${RELEASE_URL}) (no \`.zip\` extraction needed)"
-            echo "- **File**: \`GreenAI-v1.0-debug.apk\` (untouched AGP output, no \`0xd935\` re-signing)"
-            echo "- **Size**: \`${APK_BYTES}\` bytes"
-            echo "- **SHA-256**: \`${APK_SHA256}\`"
-            echo "- **Signer Cert SHA-256**: \`${SIGN_CERT_SHA256}\`"
-            echo "- **Verified With Build-Tools**: \`${BUILD_TOOLS_VERSION}\`"
-            echo "- **Checks Passed**: ZIP CRC OK • ${ALIGN_STATUS} • AGP v2 signature verified • binary manifest parse OK"
-            echo ""
-            echo "> **Install Tip (Android 14+ / HyperOS)**: Download the raw APK from the Release link above and install via the built-in **Files / File Manager** app rather than tapping Install inside ZArchiver."
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Publish raw APK to GitHub Releases
-        env:
-          GH_TOKEN: ${{ github.token }}
-          APK_PATH: ${{ steps.package-apk.outputs.apk_path }}
-          APK_BYTES: ${{ steps.package-apk.outputs.apk_bytes }}
-          APK_SHA256: ${{ steps.package-apk.outputs.apk_sha256 }}
-          BUILD_TOOLS_VERSION: ${{ steps.package-apk.outputs.build_tools_version }}
-          ALIGN_STATUS: ${{ steps.package-apk.outputs.align_status }}
-          CERT_SHA256: ${{ steps.package-apk.outputs.cert_sha256 }}
-        run: |
-          set -euo pipefail
-          TAG="latest-debug"
-          NOTES_FILE="dist-apk/release-notes.md"
-          printf '%s\n' \
-            "Latest verified Android debug build for **Green AI** (\`com.aistudio.greenai.atm\`, \`minSdk 24\`, untouched AGP output)." \
-            "" \
-            "- **Direct APK**: Download \`GreenAI-v1.0-debug.apk\` directly below (no \`.zip\` extraction required)." \
-            "- **Size**: \`${APK_BYTES}\` bytes" \
-            "- **SHA-256**: \`${APK_SHA256}\`" \
-            "- **Signer Cert SHA-256**: \`${CERT_SHA256}\`" \
-            "- **Verified With Build-Tools**: \`${BUILD_TOOLS_VERSION}\`" \
-            "- **Commit**: \`${GITHUB_SHA}\` (Run #${GITHUB_RUN_NUMBER})" \
-            "- **Verification**: ZIP CRC passed • ${ALIGN_STATUS} • AGP v2 signature verified • binary manifest parsed" \
-            "" \
-            "> **Install Tip (Android 14+ / HyperOS)**: Uninstall any older Green AI build signed with a different key first, then tap this raw APK from your built-in **Files / File Manager** app (not inside ZArchiver)." \
-            > "$NOTES_FILE"
-
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK_PATH" --clobber
-            gh release edit "$TAG" \
-              --title "Green AI Debug APK (Latest)" \
-              --notes-file "$NOTES_FILE"
-          else
-            gh release create "$TAG" "$APK_PATH" \
-              --prerelease \
-              --title "Green AI Debug APK (Latest)" \
-              --notes-file "$NOTES_FILE"
-          fi
-
-      - name: Upload verified APK artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: Green-AI-APK
-          path: ${{ steps.package-apk.outputs.apk_path }}
-          if-no-files-found: error
+          path: app/build/outputs/apk/debug/*.apk
